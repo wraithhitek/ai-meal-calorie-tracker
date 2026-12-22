@@ -1,6 +1,16 @@
-import { generateText, Output, type LanguageModel } from "ai";
-import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import {
+  generateText,
+  NoObjectGeneratedError,
+  Output,
+  type LanguageModel,
+  type ModelMessage,
+} from "ai";
+import {
+  createGoogleGenerativeAI,
+  type GoogleLanguageModelOptions,
+} from "@ai-sdk/google";
 import { z } from "zod";
+import { mealType } from "@/app/nutrition";
 
 export type MealKind = "Breakfast" | "Lunch" | "Dinner" | "Snack";
 
@@ -21,11 +31,13 @@ const NutritionSchema = z.object({
     .describe(
       "Concise meal title under 80 chars, e.g. '4 rotis, aloo ki sabzi (1 katori)'",
     ),
-  kcal: z.number().int().min(1).max(20000),
-  protein: z.number().int().min(0).max(1000),
-  carbs: z.number().int().min(0).max(2000),
-  fat: z.number().int().min(0).max(1000),
-  meal: z.enum(["Breakfast", "Lunch", "Dinner", "Snack"]),
+  kcal: z.number().describe("Estimated total calories in kcal"),
+  protein: z.number().describe("Estimated total protein in grams"),
+  carbs: z.number().describe("Estimated total carbohydrates in grams"),
+  fat: z.number().describe("Estimated total fat in grams"),
+  meal: z
+    .string()
+    .describe("Meal category: one of Breakfast, Lunch, Dinner, or Snack"),
   notes: z
     .string()
     .describe(
@@ -74,29 +86,82 @@ function getModelCandidates(): ModelCandidate[] {
   return candidates;
 }
 
+function normalizeMealKind(rawMeal: unknown, name: string, time: string): MealKind {
+  if (typeof rawMeal === "string") {
+    const lower = rawMeal.trim().toLowerCase();
+    if (lower === "breakfast") return "Breakfast";
+    if (lower === "lunch") return "Lunch";
+    if (lower === "dinner") return "Dinner";
+    if (lower === "snack") return "Snack";
+  }
+  return mealType(name, time) as MealKind;
+}
+
 function sanitizeEstimate(
-  raw: z.infer<typeof NutritionSchema>,
+  raw: {
+    name?: unknown;
+    kcal?: unknown;
+    protein?: unknown;
+    carbs?: unknown;
+    fat?: unknown;
+    meal?: unknown;
+    notes?: unknown;
+  },
+  time: string,
   fallbackName?: string,
-): NutritionEstimate {
-  const cleanName = (raw.name.trim() || fallbackName || "Logged meal").slice(
-    0,
-    90,
-  );
+): NutritionEstimate | null {
+  const kcalNum = Number(raw.kcal);
+  if (!Number.isFinite(kcalNum) || kcalNum < 0) return null;
+
+  const cleanName = (
+    (typeof raw.name === "string" ? raw.name.trim() : "") ||
+    fallbackName ||
+    "Logged meal"
+  ).slice(0, 90);
+  const protein = Number(raw.protein);
+  const carbs = Number(raw.carbs);
+  const fat = Number(raw.fat);
+
   return {
     name: cleanName,
-    meal: raw.meal,
-    kcal: Math.max(1, Math.min(20000, Math.round(raw.kcal))),
-    protein: Math.max(0, Math.min(1000, Math.round(raw.protein))),
-    carbs: Math.max(0, Math.min(2000, Math.round(raw.carbs))),
-    fat: Math.max(0, Math.min(1000, Math.round(raw.fat))),
-    notes: raw.notes.trim().slice(0, 160),
+    meal: normalizeMealKind(raw.meal, cleanName, time),
+    kcal: Math.max(1, Math.min(20000, Math.round(kcalNum))),
+    protein: Number.isFinite(protein)
+      ? Math.max(0, Math.min(1000, Math.round(protein)))
+      : 0,
+    carbs: Number.isFinite(carbs)
+      ? Math.max(0, Math.min(2000, Math.round(carbs)))
+      : 0,
+    fat: Number.isFinite(fat)
+      ? Math.max(0, Math.min(1000, Math.round(fat)))
+      : 0,
+    notes:
+      typeof raw.notes === "string" ? raw.notes.trim().slice(0, 160) : "",
     source: "ai",
   };
 }
 
-export async function estimateMealFromText(
-  description: string,
-  time = "12:00",
+function parseRawJsonEstimate(
+  rawText: string | undefined,
+  time: string,
+  fallbackName?: string,
+): NutritionEstimate | null {
+  if (!rawText) return null;
+  const match = rawText.match(/\{[\s\S]*\}/);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(match[0]) as Record<string, unknown>;
+    return sanitizeEstimate(parsed, time, fallbackName);
+  } catch {
+    return null;
+  }
+}
+
+async function runEstimate(
+  kind: "text" | "photo",
+  messages: ModelMessage[],
+  time: string,
+  fallbackName?: string,
 ): Promise<NutritionEstimate | null> {
   const candidates = getModelCandidates();
   if (!candidates.length) return null;
@@ -107,19 +172,54 @@ export async function estimateMealFromText(
         model,
         system: SYSTEM_PROMPT,
         output: Output.object({ schema: NutritionSchema }),
-        prompt: `Meal description: "${description}"\nLocal meal time (HH:MM): ${time}\nEstimate total calories and macros for the exact quantities described.`,
+        messages,
+        maxOutputTokens: 512,
+        temperature: 0.2,
         maxRetries: 0,
-        timeout: 12000,
+        timeout: 20000,
+        providerOptions: {
+          google: {
+            thinkingConfig: {
+              thinkingLevel: "minimal",
+            },
+          } satisfies GoogleLanguageModelOptions,
+        },
       });
-      return sanitizeEstimate(output, description);
+      const clean = sanitizeEstimate(output, time, fallbackName);
+      if (clean) return clean;
     } catch (error) {
-      console.warn(
-        `AI text nutrition failed (${label}):`,
-        error instanceof Error ? error.message : String(error),
-      );
+      if (NoObjectGeneratedError.isInstance(error)) {
+        const recovered = parseRawJsonEstimate(error.text, time, fallbackName);
+        if (recovered) return recovered;
+        console.warn(
+          `AI ${kind} nutrition failed (${label}): ${error.message} | text=${(error.text ?? "").slice(0, 200)}`,
+        );
+      } else {
+        console.warn(
+          `AI ${kind} nutrition failed (${label}):`,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
     }
   }
   return null;
+}
+
+export async function estimateMealFromText(
+  description: string,
+  time = "12:00",
+): Promise<NutritionEstimate | null> {
+  return runEstimate(
+    "text",
+    [
+      {
+        role: "user",
+        content: `Meal description: "${description}"\nLocal meal time (HH:MM): ${time}\nEstimate total calories and macros for the exact quantities described.`,
+      },
+    ],
+    time,
+    description,
+  );
 }
 
 export async function estimateMealFromPhoto(
@@ -127,41 +227,24 @@ export async function estimateMealFromPhoto(
   mediaType = "image/jpeg",
   time = "12:00",
 ): Promise<NutritionEstimate | null> {
-  const candidates = getModelCandidates();
-  if (!candidates.length) return null;
-
-  for (const { label, model } of candidates) {
-    try {
-      const { output } = await generateText({
-        model,
-        system: SYSTEM_PROMPT,
-        output: Output.object({ schema: NutritionSchema }),
-        messages: [
+  return runEstimate(
+    "photo",
+    [
+      {
+        role: "user",
+        content: [
           {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: `Identify all foods and visible quantities in this meal photo (local time ${time}) and estimate total calories and macros for the whole meal.`,
-              },
-              {
-                type: "image",
-                image,
-                mediaType,
-              },
-            ],
+            type: "text",
+            text: `Identify all foods and visible quantities in this meal photo (local time ${time}) and estimate total calories and macros for the whole meal.`,
+          },
+          {
+            type: "image",
+            image,
+            mediaType,
           },
         ],
-        maxRetries: 0,
-        timeout: 15000,
-      });
-      return sanitizeEstimate(output);
-    } catch (error) {
-      console.warn(
-        `AI photo nutrition failed (${label}):`,
-        error instanceof Error ? error.message : String(error),
-      );
-    }
-  }
-  return null;
+      },
+    ],
+    time,
+  );
 }

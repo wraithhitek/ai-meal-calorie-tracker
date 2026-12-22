@@ -381,7 +381,7 @@ export default function Page() {
     setPortion(1);
     setEstimateMeta({});
     baseEstimate.current = null;
-    lastEstimated.current = "";
+    lastEstimated.current = name;
     setModal("meal");
     await estimateNow(1, name, entry.time);
   }
