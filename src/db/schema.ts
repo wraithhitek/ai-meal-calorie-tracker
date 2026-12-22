@@ -4,21 +4,26 @@ import {
   integer,
   real,
   primaryKey,
+  index,
 } from "drizzle-orm/pg-core";
 
-export const meals = pgTable("meals", {
-  id: text().primaryKey(),
-  owner: text().notNull(),
-  day: text().notNull(),
-  time: text().notNull(),
-  kind: text().notNull(),
-  name: text().notNull(),
-  photo: text().notNull(),
-  kcal: integer().notNull(),
-  protein: integer().notNull(),
-  carbs: integer().notNull(),
-  fat: integer().notNull(),
-});
+export const meals = pgTable(
+  "meals",
+  {
+    id: text().primaryKey(),
+    owner: text().notNull(),
+    day: text().notNull(),
+    time: text().notNull(),
+    kind: text().notNull(),
+    name: text().notNull(),
+    photo: text().notNull(),
+    kcal: integer().notNull(),
+    protein: integer().notNull(),
+    carbs: integer().notNull(),
+    fat: integer().notNull(),
+  },
+  (t) => [index("meals_owner_day_time_idx").on(t.owner, t.day, t.time)],
+);
 
 export const goals = pgTable(
   "goals",
