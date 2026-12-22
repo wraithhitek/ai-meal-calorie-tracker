@@ -7,14 +7,17 @@ export const dishFoods: Record<string, [number, number, number, number]> = {
   spinach: [15, 2, 2, 0],
   salad: [80, 3, 8, 4],
   mixedgreens: [20, 2, 3, 0],
-  egg: [145, 13, 1, 10],
-  eggs: [145, 13, 1, 10],
+  egg: [75, 6, 1, 5],
+  eggs: [75, 6, 1, 5],
+  boiledegg: [75, 6, 1, 5],
+  boiledeggs: [75, 6, 1, 5],
   omelette: [320, 22, 4, 24],
-  friedegg: [170, 12, 1, 13],
-  poachedegg: [145, 13, 1, 10],
+  friedegg: [110, 6, 1, 9],
+  poachedegg: [75, 6, 1, 5],
   bread: [230, 8, 41, 3],
   toast: [230, 8, 41, 3],
   sourdough: [220, 9, 43, 1],
+  sourdoughtoast: [220, 9, 43, 1],
   croissant: [270, 6, 32, 14],
   pancake: [390, 10, 64, 10],
   waffle: [380, 9, 54, 14],
@@ -251,13 +254,50 @@ export const dishFoods: Record<string, [number, number, number, number]> = {
   rajma: [250, 13, 40, 4],
   chole: [250, 13, 38, 5],
   kadhaipaneer: [350, 16, 14, 27],
+  paneer: [265, 18, 4, 20],
+  paneerbhurji: [320, 18, 8, 24],
+  matarpaneer: [320, 15, 16, 22],
   paneerbuttermasala: [380, 16, 16, 29],
   palakpaneer: [300, 15, 12, 23],
   malaikofta: [350, 10, 30, 22],
   shahipaneer: [380, 15, 18, 30],
+  aloo: [155, 3, 22, 6],
+  aaloo: [155, 3, 22, 6],
+  aloosabzi: [155, 3, 22, 6],
+  aloosabji: [155, 3, 22, 6],
+  aloosbji: [155, 3, 22, 6],
+  aaloosabzi: [155, 3, 22, 6],
+  aaloosabji: [155, 3, 22, 6],
+  aaloosbji: [155, 3, 22, 6],
+  alookisabzi: [155, 3, 22, 6],
+  alookisbji: [155, 3, 22, 6],
+  aalookisabzi: [155, 3, 22, 6],
+  aalookisbji: [155, 3, 22, 6],
+  aloojeera: [175, 3, 24, 7],
+  jeeraaloo: [175, 3, 24, 7],
+  aloomatar: [180, 5, 24, 7],
+  mataraloo: [180, 5, 24, 7],
+  sabzi: [140, 3, 16, 7],
+  sbji: [140, 3, 16, 7],
+  subzi: [140, 3, 16, 7],
+  bhaji: [150, 3, 18, 7],
+  bhindi: [140, 3, 12, 9],
+  bhindimasala: [160, 3, 13, 10],
   alogobi: [200, 5, 20, 12],
   bainganbharta: [200, 5, 18, 12],
   mixveg: [200, 5, 22, 10],
+  chawal: [205, 4, 45, 0],
+  dalchawal: [420, 16, 75, 5],
+  moongdal: [180, 10, 22, 5],
+  toordal: [185, 10, 23, 5],
+  masoordal: [180, 10, 22, 5],
+  dalfry: [200, 10, 24, 7],
+  chanamasala: [240, 12, 36, 5],
+  besanchilla: [160, 8, 18, 6],
+  chilla: [160, 8, 18, 6],
+  cheela: [160, 8, 18, 6],
+  ghee: [115, 0, 0, 13],
+  dahi: [100, 6, 7, 5],
   tandoorichicken: [300, 40, 4, 14],
   chickentikka: [250, 35, 4, 10],
   butterchicken: [450, 30, 12, 32],
@@ -266,9 +306,12 @@ export const dishFoods: Record<string, [number, number, number, number]> = {
   fishcurry: [300, 25, 10, 18],
   eggcurry: [250, 15, 10, 17],
   chettinadchicken: [350, 35, 8, 20],
-  roti: [110, 3, 20, 2],
-  chapati: [110, 3, 20, 2],
-  tandooriroti: [100, 3, 19, 1],
+  roti: [105, 3, 20, 2],
+  chapati: [105, 3, 20, 2],
+  phulka: [95, 3, 19, 1],
+  fulka: [95, 3, 19, 1],
+  tawaroti: [105, 3, 20, 2],
+  tandooriroti: [110, 3, 21, 1],
   butternaan: [350, 9, 50, 14],
   curd: [100, 6, 7, 5],
   raita: [80, 4, 8, 4],
@@ -362,17 +405,159 @@ export function normalizeName(text: string) {
     .trim();
 }
 
-export function estimateNutrition(
-  description: string,
-  portion = 1,
-): [number, number, number, number] {
-  const words = normalizeName(description).split(" ").filter(Boolean);
+const NUMBER_WORDS: Record<string, number> = {
+  a: 1,
+  an: 1,
+  one: 1,
+  ek: 1,
+  half: 0.5,
+  aadha: 0.5,
+  adha: 0.5,
+  quarter: 0.25,
+  paav: 0.25,
+  dedh: 1.5,
+  dhai: 2.5,
+  two: 2,
+  do: 2,
+  three: 3,
+  teen: 3,
+  four: 4,
+  char: 4,
+  chaar: 4,
+  five: 5,
+  paanch: 5,
+  panch: 5,
+  six: 6,
+  chhe: 6,
+  che: 6,
+  seven: 7,
+  saat: 7,
+  eight: 8,
+  aath: 8,
+  nine: 9,
+  nau: 9,
+  ten: 10,
+  das: 10,
+};
+
+const FILLER_WORDS = new Set([
+  "ki",
+  "ka",
+  "ke",
+  "ko",
+  "in",
+  "of",
+  "the",
+  "some",
+  "with",
+  "bowl",
+  "bowls",
+  "katori",
+  "katoris",
+  "cup",
+  "cups",
+  "plate",
+  "plates",
+  "piece",
+  "pieces",
+  "pcs",
+  "pc",
+  "slice",
+  "slices",
+  "glass",
+  "glasses",
+  "serving",
+  "servings",
+  "small",
+  "medium",
+  "large",
+  "regular",
+]);
+
+function parseClause(clause: string): { qty: number; words: string[] } {
+  let qty = 1;
+  let qtyFound = false;
+  let cleaned = clause.toLowerCase();
+
+  // Convert explicit gram/ml measures (e.g. "200g", "150 gm", "250ml") to serving multipliers.
+  cleaned = cleaned.replace(
+    /\b(\d+(?:\.\d+)?)\s*(kg|g|gm|gms|gram|grams|ml|l)\b/g,
+    (_, numStr: string, unit: string) => {
+      const n = Number(numStr);
+      if (Number.isFinite(n) && n > 0 && !qtyFound) {
+        if (unit === "kg") qty = Math.min(20, (n * 1000) / 150);
+        else if (unit === "l") qty = Math.min(20, (n * 1000) / 250);
+        else if (unit === "ml") qty = Math.min(20, n / 250);
+        else qty = Math.min(20, n / 150);
+        qtyFound = true;
+      }
+      return " ";
+    },
+  );
+
+  // Support simple fractions like "1/2" or "3/4".
+  cleaned = cleaned.replace(/\b(\d+)\s*\/\s*(\d+)\b/g, (_, a: string, b: string) => {
+    const den = Number(b);
+    if (den > 0 && !qtyFound) {
+      qty = Math.min(20, Number(a) / den);
+      qtyFound = true;
+    }
+    return " ";
+  });
+
+  const rawWords = normalizeName(cleaned).split(" ").filter(Boolean);
+  const foodWords: string[] = [];
+
+  for (const word of rawWords) {
+    if (/^\d+(?:\.\d+)?$/.test(word)) {
+      const n = Number(word);
+      if (!qtyFound && n > 0 && n <= 25) {
+        qty = n;
+        qtyFound = true;
+      }
+      continue;
+    }
+    if (word in NUMBER_WORDS) {
+      if (!qtyFound) {
+        qty = NUMBER_WORDS[word];
+        qtyFound = true;
+      }
+      continue;
+    }
+    if (FILLER_WORDS.has(word)) continue;
+    foodWords.push(word);
+  }
+
+  return { qty, words: foodWords };
+}
+
+function matchWords(words: string[]): {
+  values: [number, number, number, number];
+  label: string;
+} | null {
+  if (!words.length) return null;
+
+  const joined = words.join("");
+  const singularJoined =
+    joined.length > 4 && joined.endsWith("s") ? joined.slice(0, -1) : joined;
+  if (allFoods[joined]) return { values: [...allFoods[joined]], label: joined };
+  if (allFoods[singularJoined])
+    return { values: [...allFoods[singularJoined]], label: singularJoined };
+
+  if (words.length >= 2) {
+    const compound = Object.entries(allFoods)
+      .filter(([key]) => words.every((w) => w.length >= 2 && key.includes(w)))
+      .sort((a, b) => a[0].length - b[0].length)[0];
+    if (compound) {
+      return { values: [...compound[1]], label: compound[0] };
+    }
+  }
+
   const tokens = new Set<string>();
   const add = (token: string) => {
     if (!token) return;
     tokens.add(token);
-    if (token.length > 4 && token.endsWith("s"))
-      tokens.add(token.slice(0, -1));
+    if (token.length > 4 && token.endsWith("s")) tokens.add(token.slice(0, -1));
   };
   words.forEach(add);
   for (let i = 0; i < words.length; i++)
@@ -382,9 +567,9 @@ export function estimateNutrition(
   const wordSet = new Set<string>();
   for (const word of words) {
     wordSet.add(word);
-    if (word.length > 4 && word.endsWith("s"))
-      wordSet.add(word.slice(0, -1));
+    if (word.length > 4 && word.endsWith("s")) wordSet.add(word.slice(0, -1));
   }
+
   const scored = Object.entries(allFoods)
     .map(([key, value]) => {
       const covered = new Set<string>();
@@ -415,11 +600,10 @@ export function estimateNutrition(
     .filter((item) => item.cover > 0)
     .sort((a, b) => b.score - a.score);
 
-  if (!scored.length) return [0, 0, 0, 0];
+  if (!scored.length) return null;
   const main = scored[0];
   const total: [number, number, number, number] = [...main.value];
   const used = new Set(main.covered);
-  const exact = tokens.has(main.key);
   let extras = 0;
   for (const item of scored) {
     if (item === main || extras >= 2) continue;
@@ -434,12 +618,90 @@ export function estimateNutrition(
     if (!fresh.length) continue;
     fresh.forEach((token) => used.add(token));
     for (let j = 0; j < 4; j++)
-      total[j] = Math.min(1500, total[j] + Math.round(item.value[j] * 0.45));
+      total[j] = Math.min(20000, total[j] + Math.round(item.value[j] * 0.45));
     extras++;
   }
-  return total.map((value) =>
-    Math.max(0, Math.round(Math.min(1500, value) * portion)),
-  ) as [number, number, number, number];
+  return { values: total, label: main.key };
+}
+
+export function estimateNutritionDetailed(
+  description: string,
+  portion = 1,
+): {
+  kcal: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  notes: string;
+} {
+  const fullKey = normalizeName(description).replace(/ /g, "");
+  if (allFoods[fullKey]) {
+    const base = allFoods[fullKey];
+    return {
+      kcal: Math.max(0, Math.round(base[0] * portion)),
+      protein: Math.max(0, Math.round(base[1] * portion)),
+      carbs: Math.max(0, Math.round(base[2] * portion)),
+      fat: Math.max(0, Math.round(base[3] * portion)),
+      notes: `Matched ${fullKey} (${base[0]} kcal per serving).`,
+    };
+  }
+
+  const clauses = description
+    .split(/(?:[,+;&]|\s+(?:and|with|aur|plus|on)\s+)/i)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const total: [number, number, number, number] = [0, 0, 0, 0];
+  const parts: string[] = [];
+
+  for (const clause of clauses) {
+    const { qty, words } = parseClause(clause);
+    const matched = matchWords(words);
+    if (!matched) continue;
+    const itemKcal = Math.round(matched.values[0] * qty);
+    for (let j = 0; j < 4; j++) total[j] += matched.values[j] * qty;
+    const qtyText = Number.isInteger(qty) ? `${qty}×` : `${Number(qty.toFixed(2))}×`;
+    parts.push(`${qtyText} ${matched.label} (~${itemKcal} kcal)`);
+  }
+
+  if (!parts.length) {
+    const fallback = matchWords(normalizeName(description).split(" ").filter(Boolean));
+    if (!fallback) {
+      return {
+        kcal: 0,
+        protein: 0,
+        carbs: 0,
+        fat: 0,
+        notes: "No matching dish found — add ingredients or an AI key for custom meals.",
+      };
+    }
+    return {
+      kcal: Math.max(0, Math.min(20000, Math.round(fallback.values[0] * portion))),
+      protein: Math.max(0, Math.min(1000, Math.round(fallback.values[1] * portion))),
+      carbs: Math.max(0, Math.min(2000, Math.round(fallback.values[2] * portion))),
+      fat: Math.max(0, Math.min(1000, Math.round(fallback.values[3] * portion))),
+      notes: `Matched ${fallback.label} (~${fallback.values[0]} kcal).`,
+    };
+  }
+
+  return {
+    kcal: Math.max(0, Math.min(20000, Math.round(total[0] * portion))),
+    protein: Math.max(0, Math.min(1000, Math.round(total[1] * portion))),
+    carbs: Math.max(0, Math.min(2000, Math.round(total[2] * portion))),
+    fat: Math.max(0, Math.min(1000, Math.round(total[3] * portion))),
+    notes: parts.join(" + "),
+  };
+}
+
+export function estimateNutrition(
+  description: string,
+  portion = 1,
+): [number, number, number, number] {
+  const { kcal, protein, carbs, fat } = estimateNutritionDetailed(
+    description,
+    portion,
+  );
+  return [kcal, protein, carbs, fat];
 }
 
 export function mealType(description: string, time: string) {

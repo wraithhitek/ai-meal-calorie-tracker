@@ -111,6 +111,7 @@ export default function Page() {
     [form, setForm] = useState(defaults),
     [portion, setPortion] = useState(1),
     [estimating, setEstimating] = useState(false),
+    [estimateMeta, setEstimateMeta] = useState<{ notes?: string; source?: string }>({}),
     [draft, setDraft] = useState(""),
     [profile, setProfile] = useState<Profile | null>(null),
     [pf, setPf] = useState<Profile>({
@@ -124,6 +125,12 @@ export default function Page() {
       targetWeight: null,
     });
   const lastEstimated = useRef("");
+  const baseEstimate = useRef<{
+    kcal: number;
+    protein: number;
+    carbs: number;
+    fat: number;
+  } | null>(null);
   const picker = useRef<HTMLInputElement>(null),
     dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -212,6 +219,9 @@ export default function Page() {
   function add() {
     setMeal(empty(day));
     setDraft("");
+    setPortion(1);
+    setEstimateMeta({});
+    baseEstimate.current = null;
     lastEstimated.current = "";
     open("add");
   }
@@ -237,6 +247,26 @@ export default function Page() {
       setBusy(false);
     }
   }
+  function applyScaled(
+    base: { kcal: number; protein: number; carbs: number; fat: number },
+    p: number,
+  ) {
+    setMeal((m) => ({
+      ...m,
+      kcal: Math.max(base.kcal > 0 ? 1 : 0, Math.round(base.kcal * p)),
+      protein: Math.max(0, Math.round(base.protein * p)),
+      carbs: Math.max(0, Math.round(base.carbs * p)),
+      fat: Math.max(0, Math.round(base.fat * p)),
+    }));
+  }
+  function scaleServings(p: number) {
+    setPortion(p);
+    if (baseEstimate.current && meal.name === lastEstimated.current) {
+      applyScaled(baseEstimate.current, p);
+    } else {
+      estimateNow(p);
+    }
+  }
   async function estimateNow(p = portion, name = meal.name, at = meal.time) {
     if (!name.trim()) return;
     setEstimating(true);
@@ -244,17 +274,25 @@ export default function Page() {
       const r = await fetch("/api/nutrition", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, portion: p, time: at }),
+        body: JSON.stringify({ name, portion: 1, time: at }),
       });
       if (!r.ok) throw Error();
       const n = await r.json();
-      lastEstimated.current = name;
-      setMeal((m) => ({
-        ...m,
+      const base = {
         kcal: n.kcal,
         protein: n.protein,
         carbs: n.carbs,
         fat: n.fat,
+      };
+      baseEstimate.current = base;
+      lastEstimated.current = name;
+      setEstimateMeta({ notes: n.notes, source: n.source });
+      setMeal((m) => ({
+        ...m,
+        kcal: Math.max(base.kcal > 0 ? 1 : 0, Math.round(base.kcal * p)),
+        protein: Math.max(0, Math.round(base.protein * p)),
+        carbs: Math.max(0, Math.round(base.carbs * p)),
+        fat: Math.max(0, Math.round(base.fat * p)),
         kind: n.meal,
       }));
     } catch {
@@ -283,18 +321,48 @@ export default function Page() {
       c.getContext("2d")!.drawImage(bitmap, 0, 0, c.width, c.height);
       bitmap.close();
       const photo = c.toDataURL("image/jpeg", 0.84);
-      setMeal((m) => ({ ...m, photo }));
-      const r = await fetch("/api/analyze", {
-        method: "POST",
-        body: await (await fetch(photo)).blob(),
-      });
+      const nowTime = new Date().toTimeString().slice(0, 5);
+      setMeal((m) => ({ ...m, photo, time: nowTime }));
+      const r = await fetch(
+        `/api/analyze?time=${encodeURIComponent(nowTime)}`,
+        {
+          method: "POST",
+          body: await (await fetch(photo)).blob(),
+        },
+      );
       if (!r.ok) throw Error();
-      const guesses: number[] = await r.json();
-      const guess = foods[guesses[0]].name;
-      setMeal((m) => ({ ...m, photo, name: guess }));
-      setPortion(1);
-      lastEstimated.current = guess;
-      await estimateNow(1, guess, new Date().toTimeString().slice(0, 5));
+      const analyzed = await r.json();
+      if (Array.isArray(analyzed)) {
+        const guess = foods[analyzed[0]].name;
+        setMeal((m) => ({ ...m, photo, name: guess, time: nowTime }));
+        setPortion(1);
+        setEstimateMeta({});
+        baseEstimate.current = null;
+        await estimateNow(1, guess, nowTime);
+      } else {
+        const base = {
+          kcal: Number(analyzed.kcal) || 0,
+          protein: Number(analyzed.protein) || 0,
+          carbs: Number(analyzed.carbs) || 0,
+          fat: Number(analyzed.fat) || 0,
+        };
+        const detectedName = String(analyzed.name || "Analyzed meal").slice(0, 90);
+        baseEstimate.current = base;
+        lastEstimated.current = detectedName;
+        setPortion(1);
+        setEstimateMeta({
+          notes: analyzed.notes,
+          source: analyzed.source,
+        });
+        setMeal((m) => ({
+          ...m,
+          photo,
+          name: detectedName,
+          time: nowTime,
+          kind: analyzed.meal || m.kind,
+          ...base,
+        }));
+      }
       setModal("meal");
     } catch {
       setError(
@@ -311,7 +379,9 @@ export default function Page() {
       entry = { ...empty(day), name };
     setMeal(entry);
     setPortion(1);
-    lastEstimated.current = name;
+    setEstimateMeta({});
+    baseEstimate.current = null;
+    lastEstimated.current = "";
     setModal("meal");
     await estimateNow(1, name, entry.time);
   }
@@ -528,9 +598,17 @@ export default function Page() {
                     className="card"
                     key={m.id}
                     onClick={() => {
-setMeal(m);
- lastEstimated.current = m.name;
- open(demo ? "sample" : "meal");
+                      setMeal(m);
+                      setPortion(1);
+                      setEstimateMeta({});
+                      baseEstimate.current = {
+                        kcal: m.kcal,
+                        protein: m.protein,
+                        carbs: m.carbs,
+                        fat: m.fat,
+                      };
+                      lastEstimated.current = m.name;
+                      open(demo ? "sample" : "meal");
                     }}
                   >
                     <div className="photo">
@@ -598,10 +676,13 @@ setMeal(m);
                 onClick={() => {
                   setTab(0);
                   setDay(today);
-setMeal(empty(today));
- setDraft("");
- lastEstimated.current = "";
- open("add");
+                  setMeal(empty(today));
+                  setDraft("");
+                  setPortion(1);
+                  setEstimateMeta({});
+                  baseEstimate.current = null;
+                  lastEstimated.current = "";
+                  open("add");
                 }}
               >
                 <Camera />
@@ -1093,11 +1174,7 @@ setMeal(empty(today));
                 Servings
                 <select
                   value={portion}
-                  onChange={(e) => {
-                    const p = +e.target.value;
-                    setPortion(p);
-                    estimateNow(p);
-                  }}
+                  onChange={(e) => scaleServings(+e.target.value)}
                 >
                   {[0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4].map((n) => (
                     <option key={n}>{n}</option>
@@ -1129,7 +1206,18 @@ setMeal(empty(today));
               <div className="row">
                 <strong>
                   <Flame size={20} />
-                  {num(meal.kcal)}
+                  <input
+                    aria-label="Calories (kcal)"
+                    className="kcalInput"
+                    type="number"
+                    min={1}
+                    max={20000}
+                    value={meal.kcal || ""}
+                    onChange={(e) => {
+                      baseEstimate.current = null;
+                      setMeal({ ...meal, kcal: Math.max(0, +e.target.value || 0) });
+                    }}
+                  />
                   <small>kcal</small>
                 </strong>
                 <span className="badge">
@@ -1138,7 +1226,9 @@ setMeal(empty(today));
                   ) : (
                     <>
                       <Check size={14} />
-                      Auto estimate
+                      {estimateMeta.source === "ai"
+                        ? "AI estimate"
+                        : "Auto estimate"}
                     </>
                   )}
                 </span>
@@ -1148,13 +1238,29 @@ setMeal(empty(today));
                   <span key={k}>
                     <i className={"dot d" + i} />
                     {labels[i]}
-                    <b>{meal[k]}g</b>
+                    <input
+                      aria-label={`${labels[i]} (grams)`}
+                      className="macroInput"
+                      type="number"
+                      min={0}
+                      max={2000}
+                      value={meal[k]}
+                      onChange={(e) => {
+                        baseEstimate.current = null;
+                        setMeal({
+                          ...meal,
+                          [k]: Math.max(0, Math.round(+e.target.value || 0)),
+                        });
+                      }}
+                    />
+                    <b>g</b>
                   </span>
                 ))}
               </div>
               <small>
-                Typical serving estimated from the description — review before
-                saving.
+                {estimateMeta.notes
+                  ? estimateMeta.notes
+                  : "Estimated from description — click any number to adjust before saving."}
               </small>
             </div>
             <button

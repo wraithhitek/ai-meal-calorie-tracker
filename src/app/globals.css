@@ -823,6 +823,10 @@ body:has(dialog[open]) {
 .estimate > div.row strong { display: flex; align-items: center; gap: 8px; font-size: 27px; letter-spacing: -1.1px; color: #116b46; }
 .estimate > div.row strong svg { color: #e07645; fill: #f4c0a5; }
 .estimate > div.row strong small { font-size: 14px; font-weight: 550; color: #587267; letter-spacing: 0; }
+.estimate .kcalInput { width: 88px; padding: 2px 6px; font-size: 25px; font-weight: 700; letter-spacing: -1px; color: #116b46; background: transparent; border: 1px solid transparent; border-radius: 8px; }
+.estimate .kcalInput:hover, .estimate .kcalInput:focus { background: white; border-color: #b7dec8; outline: none; }
+.chips .macroInput { width: 46px; padding: 1px 4px; font-size: 13px; font-weight: 650; color: #22372c; background: transparent; border: 1px solid transparent; border-radius: 6px; text-align: right; }
+.chips .macroInput:hover, .chips .macroInput:focus { background: #f4faf6; border-color: #b7dec8; outline: none; }
 .badge { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; background: #d9f1e2; color: #0d7a4c; border-radius: 20px; padding: 6px 11px; font-weight: 650; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chips span { display: inline-flex; align-items: center; gap: 6px; background: white; border: 1px solid #dde9e1; border-radius: 9px; padding: 7px 10px; font-size: 13px; color: #5b6c63; }

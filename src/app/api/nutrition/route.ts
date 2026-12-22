@@ -1,18 +1,5 @@
-import { estimateNutrition, mealType, normalizeName } from "@/app/nutrition";
-
-const estimate = (name: string, portion: number, time: string) => {
-  const [kcal, protein, carbs, fat] = estimateNutrition(name, portion);
-  return {
-    name: name.slice(0, 90),
-    portion,
-    meal: mealType(name, time),
-    kcal,
-    protein,
-    carbs,
-    fat,
-    confidence: normalizeName(name) ? "estimated" : "manual",
-  };
-};
+import { estimateNutritionDetailed, mealType, normalizeName } from "@/app/nutrition";
+import { estimateMealFromText } from "@/lib/ai-nutrition";
 
 export async function POST(req: Request) {
   const { name, portion = 1, time = "12:00" } = await req.json();
@@ -21,5 +8,35 @@ export async function POST(req: Request) {
   const portionValue = Number(portion);
   if (!Number.isFinite(portionValue) || portionValue < 0.1 || portionValue > 10)
     return Response.json({ error: "Invalid portion size." }, { status: 400 });
-  return Response.json(estimate(name.trim(), portionValue, time));
+
+  const trimmed = name.trim();
+  const ai = await estimateMealFromText(trimmed, time);
+  if (ai) {
+    return Response.json({
+      name: trimmed.slice(0, 90),
+      portion: portionValue,
+      meal: ai.meal,
+      kcal: Math.max(1, Math.min(20000, Math.round(ai.kcal * portionValue))),
+      protein: Math.max(0, Math.min(1000, Math.round(ai.protein * portionValue))),
+      carbs: Math.max(0, Math.min(2000, Math.round(ai.carbs * portionValue))),
+      fat: Math.max(0, Math.min(1000, Math.round(ai.fat * portionValue))),
+      notes: ai.notes,
+      confidence: "ai",
+      source: "ai",
+    });
+  }
+
+  const local = estimateNutritionDetailed(trimmed, portionValue);
+  return Response.json({
+    name: trimmed.slice(0, 90),
+    portion: portionValue,
+    meal: mealType(trimmed, time),
+    kcal: local.kcal,
+    protein: local.protein,
+    carbs: local.carbs,
+    fat: local.fat,
+    notes: local.notes,
+    confidence: normalizeName(trimmed) && local.kcal > 0 ? "estimated" : "manual",
+    source: "local",
+  });
 }
