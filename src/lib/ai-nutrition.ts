@@ -54,13 +54,20 @@ function getModelCandidates(): ModelCandidate[] {
 
   if (geminiKey) {
     const google = createGoogleGenerativeAI({ apiKey: geminiKey });
-    const modelId = process.env.GEMINI_MODEL ?? "gemini-2.5-flash";
-    candidates.push({ label: `google:${modelId}`, model: google(modelId) });
+    const modelIds = [
+      process.env.GEMINI_MODEL,
+      "gemini-3.5-flash-lite",
+      "gemini-3.8-flash",
+      "gemini-flash-lite-latest",
+    ].filter((id, i, arr): id is string => Boolean(id) && arr.indexOf(id) === i);
+    for (const modelId of modelIds) {
+      candidates.push({ label: `google:${modelId}`, model: google(modelId) });
+    }
   }
 
   if (process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN) {
     const gatewayModel =
-      process.env.AI_GATEWAY_MODEL ?? "google/gemini-2.5-flash";
+      process.env.AI_GATEWAY_MODEL ?? "google/gemini-3.5-flash-lite";
     candidates.push({ label: gatewayModel, model: gatewayModel });
   }
 
@@ -101,8 +108,8 @@ export async function estimateMealFromText(
         system: SYSTEM_PROMPT,
         output: Output.object({ schema: NutritionSchema }),
         prompt: `Meal description: "${description}"\nLocal meal time (HH:MM): ${time}\nEstimate total calories and macros for the exact quantities described.`,
-        maxRetries: 1,
-        timeout: 15000,
+        maxRetries: 0,
+        timeout: 12000,
       });
       return sanitizeEstimate(output, description);
     } catch (error) {
@@ -145,8 +152,8 @@ export async function estimateMealFromPhoto(
             ],
           },
         ],
-        maxRetries: 1,
-        timeout: 20000,
+        maxRetries: 0,
+        timeout: 15000,
       });
       return sanitizeEstimate(output);
     } catch (error) {
