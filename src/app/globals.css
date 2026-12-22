@@ -559,11 +559,14 @@ select {
   font-weight: 450;
 }
 .upload {
+  width: 100%;
+  display: grid;
   cursor: pointer;
   background: #effaf3;
   border: 2px dashed #9acdb3;
-  padding: 50px 0;
+  padding: 40px 16px;
   justify-items: center;
+  text-align: center;
   color: var(--green);
   font-size: 17px;
   border-radius: 16px;
@@ -819,6 +822,25 @@ body:has(dialog[open]) {
 .nameFirst .row { gap: 9px; }
 .nameFirst input { flex: 1; min-width: 0; padding: 11px 12px; border: 1px solid #d5e1d8; border-radius: 11px; font-size: 15px; }
 .nameFirst .primary { height: 44px; }
+.quickModes { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 10px; }
+.modeBtn { display: flex; align-items: center; justify-content: center; gap: 7px; padding: 10px 12px; border-radius: 12px; border: 1px solid #cfe2d6; background: #f6fbf8; color: #175c3e; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+.modeBtn:hover:not(:disabled) { background: #eaf6ef; border-color: #9acdb3; }
+.stagedBox { display: grid; gap: 12px; }
+.stagedActions { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.stagedActions .link { margin: 0; font-size: 13px; }
+.stagedBox .seg button { font-size: 13px; padding: 8px 6px; }
+.stagedBox .nameFirst, .scannerWrap .nameFirst { margin-top: 2px; border-top: none; padding-top: 0; }
+.scannerWrap { display: grid; gap: 12px; }
+.scannerBox { position: relative; border-radius: 14px; overflow: hidden; background: #102019; aspect-ratio: 4 / 3; display: grid; place-items: center; color: #d8ece0; font-size: 13px; text-align: center; }
+.scannerBox video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.scanGuide { position: absolute; inset: 22% 12%; border: 2px solid #56d39a; border-radius: 12px; box-shadow: 0 0 0 999px #09140f66; pointer-events: none; }
+.scanTip { font-size: 12.5px; color: #5b6c63; text-align: center; }
+.refineBox { display: grid; gap: 7px; background: #f6faf7; border: 1px solid #dbe8e0; border-radius: 12px; padding: 10px 12px; }
+.refineBox > small { color: #4d6257; font-weight: 600; font-size: 12.5px; }
+.refineRow { display: flex; gap: 8px; align-items: center; }
+.refineRow input { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 9px; border: 1px solid #cfe0d6; font-size: 14px; background: #fff; }
+.refineRow .primary { height: 38px; padding: 0 13px; font-size: 13.5px; }
+.badge.barcode { background: #e6f2fa; color: #165e8a; }
 .estimate { background: #effaf3; border: 1px solid #cfe9d9; border-radius: 15px; padding: 16px 18px; display: grid; gap: 13px; }
 .estimate > div.row strong { display: flex; align-items: center; gap: 8px; font-size: 27px; letter-spacing: -1.1px; color: #116b46; }
 .estimate > div.row strong svg { color: #e07645; fill: #f4c0a5; }

@@ -2,18 +2,23 @@ import { estimateNutritionDetailed, mealType, normalizeName } from "@/app/nutrit
 import { estimateMealFromText } from "@/lib/ai-nutrition";
 
 export async function POST(req: Request) {
-  const { name, portion = 1, time = "12:00" } = await req.json();
+  const {
+    name,
+    portion = 1,
+    time = "12:00",
+    preferAiTitle = false,
+  } = await req.json();
   if (typeof name !== "string" || !name.trim())
     return Response.json({ error: "Add the dish name or ingredients." }, { status: 400 });
   const portionValue = Number(portion);
   if (!Number.isFinite(portionValue) || portionValue < 0.1 || portionValue > 10)
     return Response.json({ error: "Invalid portion size." }, { status: 400 });
 
-  const trimmed = name.trim();
+  const trimmed = name.trim().slice(0, 300);
   const ai = await estimateMealFromText(trimmed, time);
   if (ai) {
     return Response.json({
-      name: trimmed.slice(0, 90),
+      name: preferAiTitle ? ai.name : trimmed.slice(0, 90),
       portion: portionValue,
       meal: ai.meal,
       kcal: Math.max(1, Math.min(20000, Math.round(ai.kcal * portionValue))),

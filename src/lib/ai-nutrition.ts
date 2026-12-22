@@ -47,16 +47,27 @@ const NutritionSchema = z.object({
 
 const SYSTEM_PROMPT = [
   "You are a precise nutrition and portion-estimation assistant.",
-  "Estimate realistic total calories and macronutrients (protein, carbs, fat in grams) for the entire meal described or pictured.",
+  "Estimate realistic total calories and macronutrients (protein, carbs, fat in grams) for the entire meal or packaged food described or pictured.",
   "Understand Indian, Hinglish, and global dishes, piece counts, and home measures (e.g. '4 roti', 'ek katori', '2 boiled eggs', '1 plate', '250g chicken').",
-  "For photos, count discrete visible items (rotis, idlis, eggs, slices) and gauge bowl/katori/plate sizes, including typical cooking oil or ghee.",
+  "For meal photos, count discrete visible items (rotis, idlis, eggs, slices) and gauge bowl/katori/plate sizes, including typical cooking oil or ghee.",
+  "For packaged Nutrition Facts / Nutrition Information labels, read the exact printed Energy in kcal (convert kJ by dividing by 4.184 only if kcal is missing; never report kJ as kcal), Protein, Carbs, and Fat. Use 1 printed serving by default (or per 100g if no serving size is printed), or scale accurately to the quantity stated in any user caption/note.",
+  "Whenever a user caption or refinement note is provided alongside an image, treat the caption/note as authoritative for hidden oils/ghee, exact piece counts, ingredients, or fraction eaten.",
   "Ensure kcal aligns closely with (protein * 4 + carbs * 4 + fat * 9).",
-  "Keep `name` concise (<= 80 characters) and `notes` a brief 1-line portion breakdown (<= 140 characters).",
+  "Keep `name` concise (<= 80 characters) and `notes` a brief 1-line portion or label breakdown (<= 140 characters).",
 ].join(" ");
 
 interface ModelCandidate {
   label: string;
   model: LanguageModel;
+  thinkingLevel?: "minimal" | "low";
+}
+
+function thinkingLevelForModel(modelId: string): "minimal" | "low" | undefined {
+  if (modelId.includes("gemini-3.8")) return "low";
+  if (modelId.includes("gemini-3.5") || modelId.includes("flash-lite")) {
+    return "minimal";
+  }
+  return undefined;
 }
 
 function getModelCandidates(): ModelCandidate[] {
@@ -68,19 +79,27 @@ function getModelCandidates(): ModelCandidate[] {
     const google = createGoogleGenerativeAI({ apiKey: geminiKey });
     const modelIds = [
       process.env.GEMINI_MODEL,
+      "gemini-flash-lite-latest",
       "gemini-3.5-flash-lite",
       "gemini-3.8-flash",
-      "gemini-flash-lite-latest",
     ].filter((id, i, arr): id is string => Boolean(id) && arr.indexOf(id) === i);
     for (const modelId of modelIds) {
-      candidates.push({ label: `google:${modelId}`, model: google(modelId) });
+      candidates.push({
+        label: `google:${modelId}`,
+        model: google(modelId),
+        thinkingLevel: thinkingLevelForModel(modelId),
+      });
     }
   }
 
   if (process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN) {
     const gatewayModel =
       process.env.AI_GATEWAY_MODEL ?? "google/gemini-3.5-flash-lite";
-    candidates.push({ label: gatewayModel, model: gatewayModel });
+    candidates.push({
+      label: gatewayModel,
+      model: gatewayModel,
+      thinkingLevel: thinkingLevelForModel(gatewayModel),
+    });
   }
 
   return candidates;
@@ -166,7 +185,7 @@ async function runEstimate(
   const candidates = getModelCandidates();
   if (!candidates.length) return null;
 
-  for (const { label, model } of candidates) {
+  for (const { label, model, thinkingLevel } of candidates) {
     try {
       const { output } = await generateText({
         model,
@@ -177,13 +196,17 @@ async function runEstimate(
         temperature: 0.2,
         maxRetries: 0,
         timeout: 20000,
-        providerOptions: {
-          google: {
-            thinkingConfig: {
-              thinkingLevel: "minimal",
-            },
-          } satisfies GoogleLanguageModelOptions,
-        },
+        ...(thinkingLevel
+          ? {
+              providerOptions: {
+                google: {
+                  thinkingConfig: {
+                    thinkingLevel,
+                  },
+                } satisfies GoogleLanguageModelOptions,
+              },
+            }
+          : {}),
       });
       const clean = sanitizeEstimate(output, time, fallbackName);
       if (clean) return clean;
@@ -222,11 +245,57 @@ export async function estimateMealFromText(
   );
 }
 
+export interface PhotoEstimateOptions {
+  time?: string;
+  caption?: string;
+  currentName?: string;
+  notesHint?: string;
+  mode?: "auto" | "meal" | "label";
+}
+
+function buildPhotoPrompt(opts: PhotoEstimateOptions): string {
+  const time = opts.time || "12:00";
+  const caption = opts.caption?.trim();
+  const currentName = opts.currentName?.trim();
+  const notesHint = opts.notesHint?.trim();
+  const lines: string[] = [];
+
+  if (opts.mode === "label") {
+    lines.push(
+      `Read the Nutrition Facts / Nutrition Information label in this image (local time ${time}).`,
+      "Extract exact kcal (never kJ), protein, carbs, and fat. Include product/brand name in `name` if visible, and mention the serving size or per-100g basis in `notes`.",
+    );
+  } else {
+    lines.push(
+      `Analyze this image at local time ${time}. If it shows a packaged Nutrition Facts panel, read the printed label values accurately; otherwise identify all foods and visible portions in the meal photo and estimate total calories and macros.`,
+    );
+  }
+
+  if (currentName) {
+    lines.push(`Previous meal title: "${currentName}".`);
+  }
+  if (notesHint) {
+    lines.push(`Previous breakdown: "${notesHint}".`);
+  }
+  if (caption) {
+    lines.push(
+      `User caption / refinement note (follow this for hidden ingredients, exact counts, or portion consumed): "${caption}".`,
+    );
+  }
+  return lines.join("\n");
+}
+
 export async function estimateMealFromPhoto(
   image: Buffer,
   mediaType = "image/jpeg",
-  time = "12:00",
+  timeOrOptions: string | PhotoEstimateOptions = "12:00",
 ): Promise<NutritionEstimate | null> {
+  const opts: PhotoEstimateOptions =
+    typeof timeOrOptions === "string"
+      ? { time: timeOrOptions }
+      : timeOrOptions;
+  const time = opts.time || "12:00";
+
   return runEstimate(
     "photo",
     [
@@ -235,7 +304,7 @@ export async function estimateMealFromPhoto(
         content: [
           {
             type: "text",
-            text: `Identify all foods and visible quantities in this meal photo (local time ${time}) and estimate total calories and macros for the whole meal.`,
+            text: buildPhotoPrompt(opts),
           },
           {
             type: "image",
@@ -246,5 +315,6 @@ export async function estimateMealFromPhoto(
       },
     ],
     time,
+    opts.caption?.trim() || opts.currentName?.trim(),
   );
 }

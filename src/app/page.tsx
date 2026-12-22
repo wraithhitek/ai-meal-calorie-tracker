@@ -33,6 +33,8 @@ import {
   Check,
   Info,
   Sparkles,
+  ScanBarcode,
+  FileText,
 } from "lucide-react";
 import { foods } from "./food";
 import {
@@ -43,6 +45,11 @@ import {
   type Sex,
   type GoalType,
 } from "./goals";
+import {
+  dataUrlToBlob,
+  detectBarcodeInSource,
+  resizeMealImage,
+} from "../lib/barcode-client";
 type Meal = (typeof foods)[number] & {
   id: string;
   kind: string;
@@ -113,6 +120,15 @@ export default function Page() {
     [estimating, setEstimating] = useState(false),
     [estimateMeta, setEstimateMeta] = useState<{ notes?: string; source?: string }>({}),
     [draft, setDraft] = useState(""),
+    [stagedPhoto, setStagedPhoto] = useState<{
+      dataUrl: string;
+      blob: Blob;
+    } | null>(null),
+    [analyzeMode, setAnalyzeMode] = useState<"auto" | "meal" | "label">("auto"),
+    [barcodeMode, setBarcodeMode] = useState(false),
+    [barcodeText, setBarcodeText] = useState(""),
+    [scannerStatus, setScannerStatus] = useState(""),
+    [refineNote, setRefineNote] = useState(""),
     [profile, setProfile] = useState<Profile | null>(null),
     [pf, setPf] = useState<Profile>({
       sex: "male",
@@ -132,7 +148,19 @@ export default function Page() {
     fat: number;
   } | null>(null);
   const picker = useRef<HTMLInputElement>(null),
-    dialog = useRef<HTMLDialogElement>(null);
+    dialog = useRef<HTMLDialogElement>(null),
+    mealPhotoInput = useRef<HTMLInputElement>(null),
+    labelPhotoInput = useRef<HTMLInputElement>(null),
+    barcodePhotoInput = useRef<HTMLInputElement>(null),
+    videoRef = useRef<HTMLVideoElement>(null),
+    streamRef = useRef<MediaStream | null>(null);
+  function stopStream() {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) videoRef.current.srcObject = null;
+  }
   useEffect(() => {
     const now = iso();
     setToday(now);
@@ -212,13 +240,26 @@ export default function Page() {
     setDay(iso(d));
   }
   function open(mode: string) {
+    if (mode !== "add") {
+      stopStream();
+      setBarcodeMode(false);
+      setStagedPhoto(null);
+    }
+    setRefineNote("");
     setMenu(false);
     setError("");
     setModal(mode);
   }
   function add() {
+    stopStream();
     setMeal(empty(day));
     setDraft("");
+    setStagedPhoto(null);
+    setAnalyzeMode("auto");
+    setBarcodeMode(false);
+    setBarcodeText("");
+    setScannerStatus("");
+    setRefineNote("");
     setPortion(1);
     setEstimateMeta({});
     baseEstimate.current = null;
@@ -267,14 +308,19 @@ export default function Page() {
       estimateNow(p);
     }
   }
-  async function estimateNow(p = portion, name = meal.name, at = meal.time) {
+  async function estimateNow(
+    p = portion,
+    name = meal.name,
+    at = meal.time,
+    preferAiTitle = false,
+  ) {
     if (!name.trim()) return;
     setEstimating(true);
     try {
       const r = await fetch("/api/nutrition", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, portion: 1, time: at }),
+        body: JSON.stringify({ name, portion: 1, time: at, preferAiTitle }),
       });
       if (!r.ok) throw Error();
       const n = await r.json();
@@ -284,11 +330,16 @@ export default function Page() {
         carbs: n.carbs,
         fat: n.fat,
       };
+      const resolvedName =
+        preferAiTitle && typeof n.name === "string" && n.name.trim()
+          ? n.name.trim().slice(0, 90)
+          : name;
       baseEstimate.current = base;
-      lastEstimated.current = name;
+      lastEstimated.current = resolvedName;
       setEstimateMeta({ notes: n.notes, source: n.source });
       setMeal((m) => ({
         ...m,
+        name: resolvedName,
         kcal: Math.max(base.kcal > 0 ? 1 : 0, Math.round(base.kcal * p)),
         protein: Math.max(0, Math.round(base.protein * p)),
         carbs: Math.max(0, Math.round(base.carbs * p)),
@@ -309,81 +360,276 @@ export default function Page() {
     const t = setTimeout(() => estimateNow(), 450);
     return () => clearTimeout(t);
   }, [meal.name, modal]);
-  async function upload(file: File) {
+  function applyAnalyzedPayload(
+    analyzed: {
+      name?: string;
+      meal?: string;
+      kcal?: number;
+      protein?: number;
+      carbs?: number;
+      fat?: number;
+      notes?: string;
+      source?: string;
+    },
+    photo: string,
+    at: string,
+  ) {
+    const base = {
+      kcal: Number(analyzed.kcal) || 0,
+      protein: Number(analyzed.protein) || 0,
+      carbs: Number(analyzed.carbs) || 0,
+      fat: Number(analyzed.fat) || 0,
+    };
+    const detectedName = String(analyzed.name || "Analyzed meal").slice(0, 90);
+    baseEstimate.current = base;
+    lastEstimated.current = detectedName;
+    setPortion(1);
+    setEstimateMeta({
+      notes: analyzed.notes,
+      source: analyzed.source,
+    });
+    setMeal((m) => ({
+      ...m,
+      photo,
+      name: detectedName,
+      time: at,
+      kind: analyzed.meal || m.kind,
+      ...base,
+    }));
+  }
+  async function stagePhotoFile(
+    file: File,
+    mode?: "auto" | "meal" | "label",
+  ) {
     setBusy(true);
     setError("");
     try {
-      const bitmap = await createImageBitmap(file);
-      const c = document.createElement("canvas"),
-        ratio = Math.min(1, 960 / Math.max(bitmap.width, bitmap.height));
-      c.width = bitmap.width * ratio;
-      c.height = bitmap.height * ratio;
-      c.getContext("2d")!.drawImage(bitmap, 0, 0, c.width, c.height);
-      bitmap.close();
-      const photo = c.toDataURL("image/jpeg", 0.84);
-      const nowTime = new Date().toTimeString().slice(0, 5);
-      setMeal((m) => ({ ...m, photo, time: nowTime }));
-      const r = await fetch(
-        `/api/analyze?time=${encodeURIComponent(nowTime)}`,
-        {
-          method: "POST",
-          body: await (await fetch(photo)).blob(),
-        },
-      );
-      if (!r.ok) throw Error();
-      const analyzed = await r.json();
-      if (Array.isArray(analyzed)) {
-        const guess = foods[analyzed[0]].name;
-        setMeal((m) => ({ ...m, photo, name: guess, time: nowTime }));
-        setPortion(1);
-        setEstimateMeta({});
-        baseEstimate.current = null;
-        await estimateNow(1, guess, nowTime);
-      } else {
-        const base = {
-          kcal: Number(analyzed.kcal) || 0,
-          protein: Number(analyzed.protein) || 0,
-          carbs: Number(analyzed.carbs) || 0,
-          fat: Number(analyzed.fat) || 0,
-        };
-        const detectedName = String(analyzed.name || "Analyzed meal").slice(0, 90);
-        baseEstimate.current = base;
-        lastEstimated.current = detectedName;
-        setPortion(1);
-        setEstimateMeta({
-          notes: analyzed.notes,
-          source: analyzed.source,
-        });
-        setMeal((m) => ({
-          ...m,
-          photo,
-          name: detectedName,
-          time: nowTime,
-          kind: analyzed.meal || m.kind,
-          ...base,
-        }));
-      }
-      setModal("meal");
+      const prepared = await resizeMealImage(file);
+      stopStream();
+      setBarcodeMode(false);
+      setStagedPhoto(prepared);
+      if (mode) setAnalyzeMode(mode);
     } catch {
-      setError(
-        "Unable to analyze this image. Try a JPEG or describe the dish by name.",
-      );
-      setModal("meal");
+      setError("Could not read that image. Try a JPEG or PNG photo.");
     } finally {
       setBusy(false);
     }
   }
+  async function runPhotoAnalysis(opts: {
+    blob: Blob;
+    dataUrl: string;
+    time: string;
+    caption?: string;
+    currentName?: string;
+    notesHint?: string;
+    mode?: "auto" | "meal" | "label";
+  }) {
+    setBusy(true);
+    setError("");
+    try {
+      const formData = new FormData();
+      formData.append("image", opts.blob, "meal.jpg");
+      formData.append("time", opts.time);
+      formData.append("mode", opts.mode ?? analyzeMode);
+      if (opts.caption?.trim()) formData.append("caption", opts.caption.trim());
+      if (opts.currentName?.trim())
+        formData.append("currentName", opts.currentName.trim());
+      if (opts.notesHint?.trim())
+        formData.append("notesHint", opts.notesHint.trim());
+
+      const r = await fetch("/api/analyze", {
+        method: "POST",
+        body: formData,
+      });
+      if (!r.ok) throw Error();
+      const analyzed = await r.json();
+      if (Array.isArray(analyzed)) {
+        const guess = foods[analyzed[0]].name;
+        setMeal((m) => ({
+          ...m,
+          photo: opts.dataUrl,
+          name: guess,
+          time: opts.time,
+        }));
+        setPortion(1);
+        setEstimateMeta({});
+        baseEstimate.current = null;
+        await estimateNow(1, guess, opts.time);
+      } else {
+        applyAnalyzedPayload(analyzed, opts.dataUrl, opts.time);
+      }
+      setStagedPhoto(null);
+      setDraft("");
+      setRefineNote("");
+      setModal("meal");
+    } catch {
+      setError(
+        "Unable to analyze this image. Try a clearer photo or describe the meal.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function analyzeStagedPhoto() {
+    if (!stagedPhoto) return;
+    const nowTime = new Date().toTimeString().slice(0, 5);
+    await runPhotoAnalysis({
+      blob: stagedPhoto.blob,
+      dataUrl: stagedPhoto.dataUrl,
+      time: nowTime,
+      caption: draft,
+      mode: analyzeMode,
+    });
+  }
+  async function refinePhotoEstimate() {
+    if (!meal.photo || !refineNote.trim()) return;
+    const blob = meal.photo.startsWith("data:")
+      ? dataUrlToBlob(meal.photo)
+      : await (await fetch(meal.photo)).blob();
+    await runPhotoAnalysis({
+      blob,
+      dataUrl: meal.photo,
+      time: meal.time,
+      caption: refineNote,
+      currentName: meal.name,
+      notesHint: estimateMeta.notes,
+      mode: analyzeMode,
+    });
+  }
+  async function lookupBarcode(rawCode: string) {
+    const clean = rawCode.replace(/[\s-]+/g, "");
+    if (!clean) return;
+    setBusy(true);
+    setError("");
+    try {
+      const nowTime = new Date().toTimeString().slice(0, 5);
+      const r = await fetch("/api/barcode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: clean, time: nowTime }),
+      });
+      const payload = await r.json();
+      if (!r.ok) {
+        setError(payload?.error || "Barcode lookup failed.");
+        return;
+      }
+      stopStream();
+      setBarcodeMode(false);
+      setBarcodeText("");
+      applyAnalyzedPayload(payload, "", nowTime);
+      setModal("meal");
+    } catch {
+      setError(
+        "Barcode lookup failed. Try snapping a photo of the Nutrition Facts label.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function scanBarcodeFile(file: File) {
+    setBusy(true);
+    setError("");
+    try {
+      const bitmap = await createImageBitmap(file);
+      let code: string | null = null;
+      try {
+        code = await detectBarcodeInSource(bitmap);
+      } finally {
+        bitmap.close();
+      }
+      if (code) {
+        await lookupBarcode(code);
+        return;
+      }
+      const prepared = await resizeMealImage(file);
+      stopStream();
+      setBarcodeMode(false);
+      setStagedPhoto(prepared);
+      setAnalyzeMode("label");
+      setError(
+        "Couldn't detect barcode bars in that photo — switched to Nutrition label photo so AI can read the text instead.",
+      );
+    } catch {
+      setError("Could not inspect that image. Try typing the barcode digits.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    if (!barcodeMode || modal !== "add") {
+      stopStream();
+      return;
+    }
+    let cancelled = false;
+    let timer: number | undefined;
+    let busyDetect = false;
+
+    async function startCamera() {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setScannerStatus(
+          "Live camera isn't available here — upload a barcode photo or enter digits below.",
+        );
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        setScannerStatus("Point your camera at the product barcode");
+        const video = videoRef.current;
+        if (video) {
+          video.srcObject = stream;
+          await video.play().catch(() => {});
+        }
+        timer = window.setInterval(async () => {
+          if (cancelled || busyDetect || !video || video.readyState < 2) return;
+          busyDetect = true;
+          try {
+            const code = await detectBarcodeInSource(video);
+            if (code && !cancelled) {
+              window.clearInterval(timer);
+              stopStream();
+              setBarcodeMode(false);
+              await lookupBarcode(code);
+            }
+          } finally {
+            busyDetect = false;
+          }
+        }, 300);
+      } catch {
+        if (!cancelled) {
+          setScannerStatus(
+            "Camera access blocked or unavailable — upload a barcode photo or enter digits below.",
+          );
+        }
+      }
+    }
+
+    startCamera();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearInterval(timer);
+      stopStream();
+    };
+  }, [barcodeMode, modal]);
   async function estimateDraft() {
     if (!draft.trim()) return;
-    const name = draft.trim(),
-      entry = { ...empty(day), name };
+    const rawText = draft.trim(),
+      shortTitle = rawText.slice(0, 90),
+      entry = { ...empty(day), name: shortTitle };
     setMeal(entry);
     setPortion(1);
     setEstimateMeta({});
     baseEstimate.current = null;
-    lastEstimated.current = name;
+    lastEstimated.current = shortTitle;
     setModal("meal");
-    await estimateNow(1, name, entry.time);
+    await estimateNow(1, rawText, entry.time, true);
   }
   const header = (
     <header>
@@ -676,13 +922,7 @@ export default function Page() {
                 onClick={() => {
                   setTab(0);
                   setDay(today);
-                  setMeal(empty(today));
-                  setDraft("");
-                  setPortion(1);
-                  setEstimateMeta({});
-                  baseEstimate.current = null;
-                  lastEstimated.current = "";
-                  open("add");
+                  add();
                 }}
               >
                 <Camera />
@@ -1068,50 +1308,246 @@ export default function Page() {
         )}
         {modal === "add" && (
           <>
-            <label className="upload">
-              <Upload size={30} />
-              {busy ? "Analyzing photo…" : "Add a meal photo"}
-              <small>Dish, calories and meal type are detected for you</small>
-              <input
-                hidden
-                type="file"
-                accept="image/*"
-                disabled={busy}
-                onChange={(e) => {
-                  if (e.target.files?.[0]) upload(e.target.files[0]);
-                  e.target.value = "";
-                }}
-              />
-            </label>
-            <div className="nameFirst">
-              <span>…or just tell it what you ate</span>
-              <div className="row">
-                <input
-                  value={draft}
-                  maxLength={90}
-                  placeholder="e.g. 2 eggs on sourdough toast"
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      estimateDraft();
-                    }
-                  }}
-                />
-                <button
-                  className="primary"
-                  disabled={busy || !draft.trim()}
-                  onClick={estimateDraft}
-                >
-                  <Sparkles />
-                  Estimate
-                </button>
+            <input
+              ref={mealPhotoInput}
+              hidden
+              type="file"
+              accept="image/*"
+              disabled={busy}
+              onChange={(e) => {
+                if (e.target.files?.[0]) stagePhotoFile(e.target.files[0]);
+                e.target.value = "";
+              }}
+            />
+            <input
+              ref={labelPhotoInput}
+              hidden
+              type="file"
+              accept="image/*"
+              disabled={busy}
+              onChange={(e) => {
+                if (e.target.files?.[0])
+                  stagePhotoFile(e.target.files[0], "label");
+                e.target.value = "";
+              }}
+            />
+            <input
+              ref={barcodePhotoInput}
+              hidden
+              type="file"
+              accept="image/*"
+              disabled={busy}
+              onChange={(e) => {
+                if (e.target.files?.[0]) scanBarcodeFile(e.target.files[0]);
+                e.target.value = "";
+              }}
+            />
+            {barcodeMode ? (
+              <div className="scannerWrap">
+                <div className="scannerBox">
+                  <video ref={videoRef} playsInline muted />
+                  <div className="scanGuide" />
+                </div>
+                <span className="scanTip">
+                  {busy
+                    ? "Looking up barcode…"
+                    : scannerStatus || "Starting camera…"}
+                </span>
+                <div className="nameFirst">
+                  <div className="row">
+                    <input
+                      value={barcodeText}
+                      inputMode="numeric"
+                      maxLength={20}
+                      placeholder="Or enter barcode digits (e.g. 8901058852421)"
+                      onChange={(e) => setBarcodeText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          lookupBarcode(barcodeText);
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busy || !barcodeText.trim()}
+                      onClick={() => lookupBarcode(barcodeText)}
+                    >
+                      Look up
+                    </button>
+                  </div>
+                </div>
+                <div className="quickModes">
+                  <button
+                    type="button"
+                    className="modeBtn"
+                    disabled={busy}
+                    onClick={() => barcodePhotoInput.current?.click()}
+                  >
+                    <Upload size={16} />
+                    Scan photo
+                  </button>
+                  <button
+                    type="button"
+                    className="modeBtn"
+                    disabled={busy}
+                    onClick={() => {
+                      stopStream();
+                      setBarcodeMode(false);
+                      setError("");
+                    }}
+                  >
+                    <X size={16} />
+                    Back
+                  </button>
+                </div>
               </div>
-              <small>
-                Calories and macros are worked out from the dish or its
-                ingredients — no numbers to enter.
-              </small>
-            </div>
+            ) : stagedPhoto ? (
+              <div className="stagedBox">
+                <img
+                  className="preview"
+                  src={stagedPhoto.dataUrl}
+                  alt="Selected meal"
+                />
+                <div className="stagedActions">
+                  <button
+                    type="button"
+                    className="link"
+                    disabled={busy}
+                    onClick={() => mealPhotoInput.current?.click()}
+                  >
+                    Change photo
+                  </button>
+                  <button
+                    type="button"
+                    className="link"
+                    disabled={busy}
+                    onClick={() => setStagedPhoto(null)}
+                  >
+                    Remove photo
+                  </button>
+                </div>
+                <div className="seg three">
+                  {(
+                    [
+                      ["auto", "Auto"],
+                      ["meal", "Meal"],
+                      ["label", "Nutrition label"],
+                    ] as const
+                  ).map(([mKey, mLabel]) => (
+                    <button
+                      key={mKey}
+                      type="button"
+                      className={analyzeMode === mKey ? "on" : ""}
+                      onClick={() => setAnalyzeMode(mKey)}
+                    >
+                      {mLabel}
+                    </button>
+                  ))}
+                </div>
+                <div className="nameFirst">
+                  <span>Add optional note for AI (photo + caption)</span>
+                  <input
+                    value={draft}
+                    maxLength={250}
+                    placeholder={
+                      analyzeMode === "label"
+                        ? "e.g. ate 2 servings, or 45g from this pack"
+                        : "e.g. 4 rotis with ghee, half bowl left, paneer not tofu"
+                    }
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        analyzeStagedPhoto();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy}
+                    onClick={analyzeStagedPhoto}
+                  >
+                    <Sparkles />
+                    {busy ? "Analyzing photo…" : "Analyze with AI"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="upload"
+                  disabled={busy}
+                  onClick={() => {
+                    setAnalyzeMode("auto");
+                    mealPhotoInput.current?.click();
+                  }}
+                >
+                  <Upload size={30} />
+                  {busy ? "Analyzing photo…" : "Add a meal or label photo"}
+                  <small>
+                    Add an optional note next — works for plates & labels
+                  </small>
+                </button>
+                <div className="quickModes">
+                  <button
+                    type="button"
+                    className="modeBtn"
+                    disabled={busy}
+                    onClick={() => labelPhotoInput.current?.click()}
+                  >
+                    <FileText size={16} />
+                    Nutrition label
+                  </button>
+                  <button
+                    type="button"
+                    className="modeBtn"
+                    disabled={busy}
+                    onClick={() => {
+                      setError("");
+                      setScannerStatus("Starting camera…");
+                      setBarcodeMode(true);
+                    }}
+                  >
+                    <ScanBarcode size={16} />
+                    Scan barcode
+                  </button>
+                </div>
+                <div className="nameFirst">
+                  <span>…or describe what you ate</span>
+                  <div className="row">
+                    <input
+                      value={draft}
+                      maxLength={250}
+                      placeholder="e.g. 4 roti and aloo ki sabzi ek katori"
+                      onChange={(e) => setDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          estimateDraft();
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busy || !draft.trim()}
+                      onClick={estimateDraft}
+                    >
+                      <Sparkles />
+                      Estimate
+                    </button>
+                  </div>
+                  <small>
+                    Calories and macros are worked out from the dish, photo,
+                    nutrition label, or barcode.
+                  </small>
+                </div>
+              </>
+            )}
           </>
         )}
         {modal === "sample" && (
@@ -1150,7 +1586,35 @@ export default function Page() {
             }}
           >
             {meal.photo && (
-              <img className="preview" src={meal.photo} alt="Meal" />
+              <>
+                <img className="preview" src={meal.photo} alt="Meal" />
+                <div className="refineBox">
+                  <small>Refine this photo with a note</small>
+                  <div className="refineRow">
+                    <input
+                      value={refineNote}
+                      maxLength={250}
+                      placeholder="e.g. 2 tbsp ghee, ate half, 50g serving"
+                      onChange={(e) => setRefineNote(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          refinePhotoEstimate();
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busy || estimating || !refineNote.trim()}
+                      onClick={refinePhotoEstimate}
+                    >
+                      <Sparkles size={15} />
+                      {busy ? "Refining…" : "Refine"}
+                    </button>
+                  </div>
+                </div>
+              </>
             )}
             <label>
               Meal name or ingredients
@@ -1220,7 +1684,13 @@ export default function Page() {
                   />
                   <small>kcal</small>
                 </strong>
-                <span className="badge">
+                <span
+                  className={
+                    estimateMeta.source === "barcode"
+                      ? "badge barcode"
+                      : "badge"
+                  }
+                >
                   {estimating ? (
                     "Estimating…"
                   ) : (
@@ -1228,7 +1698,9 @@ export default function Page() {
                       <Check size={14} />
                       {estimateMeta.source === "ai"
                         ? "AI estimate"
-                        : "Auto estimate"}
+                        : estimateMeta.source === "barcode"
+                          ? "Barcode lookup"
+                          : "Auto estimate"}
                     </>
                   )}
                 </span>
